@@ -1,7 +1,8 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Integer, String
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy import Column, Integer, String, select
+from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from sqlalchemy.orm import declarative_base
 import pandas as pd
 import os
 
@@ -10,10 +11,10 @@ from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
 app = FastAPI(title="Rider Service")
 
-DATABASE_URL = "sqlite:///./rider_service.db"
+DATABASE_URL = "sqlite+aiosqlite:///./rider_service.db"
 
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
-SessionLocal = sessionmaker(bind=engine)
+engine = create_async_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+SessionLocal = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
 Base = declarative_base()
 
 
@@ -34,34 +35,37 @@ class RiderRequest(BaseModel):
     city: str
 
 
-Base.metadata.create_all(bind=engine)
+async def init_db():
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
 
 
-def seed_data():
-    db = SessionLocal()
-
-    if db.query(Rider).count() == 0:
-        csv_path = os.getenv("RIDERS_CSV_PATH", "../data/ride_riders.csv")
-
-        if os.path.exists(csv_path):
-            df = pd.read_csv(csv_path)
-
-            for _, row in df.iterrows():
-                rider = Rider(
-                    id=int(row.get("rider_id", row.get("id", 0))),
-                    name=str(row.get("name", "")),
-                    email=str(row.get("email", "")),
-                    phone=str(row.get("phone", "")),
-                    city=str(row.get("city", "Jaipur"))
-                )
-                db.add(rider)
-
-            db.commit()
-
-    db.close()
+async def get_db():
+    async with SessionLocal() as session:
+        yield session
 
 
-seed_data()
+@app.on_event("startup")
+async def startup_event():
+    await init_db()
+    
+    # Seed data
+    async with SessionLocal() as db:
+        result = await db.execute(select(Rider))
+        if len(result.scalars().all()) == 0:
+            csv_path = os.getenv("RIDERS_CSV_PATH", "../data/ride_riders.csv")
+            if os.path.exists(csv_path):
+                df = pd.read_csv(csv_path)
+                for _, row in df.iterrows():
+                    rider = Rider(
+                        id=int(row.get("rider_id", row.get("id", 0))),
+                        name=str(row.get("name", "")),
+                        email=str(row.get("email", "")),
+                        phone=str(row.get("phone", "")),
+                        city=str(row.get("city", "Jaipur"))
+                    )
+                    db.add(rider)
+                await db.commit()
 
 
 @app.get("/metrics")
@@ -75,18 +79,15 @@ def health():
 
 
 @app.get("/v1/riders")
-def get_riders():
-    db = SessionLocal()
-    riders = db.query(Rider).all()
-    db.close()
-    return riders
+async def get_riders(db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Rider))
+    return result.scalars().all()
 
 
 @app.get("/v1/riders/{rider_id}")
-def get_rider(rider_id: int):
-    db = SessionLocal()
-    rider = db.query(Rider).filter(Rider.id == rider_id).first()
-    db.close()
+async def get_rider(rider_id: int, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Rider).filter(Rider.id == rider_id))
+    rider = result.scalars().first()
 
     if not rider:
         raise HTTPException(status_code=404, detail="Rider not found")
@@ -95,9 +96,7 @@ def get_rider(rider_id: int):
 
 
 @app.post("/v1/riders")
-def create_rider(request: RiderRequest):
-    db = SessionLocal()
-
+async def create_rider(request: RiderRequest, db: AsyncSession = Depends(get_db)):
     rider = Rider(
         name=request.name,
         email=request.email,
@@ -106,20 +105,18 @@ def create_rider(request: RiderRequest):
     )
 
     db.add(rider)
-    db.commit()
-    db.refresh(rider)
-    db.close()
+    await db.commit()
+    await db.refresh(rider)
 
     return rider
 
 
 @app.put("/v1/riders/{rider_id}")
-def update_rider(rider_id: int, request: RiderRequest):
-    db = SessionLocal()
-    rider = db.query(Rider).filter(Rider.id == rider_id).first()
+async def update_rider(rider_id: int, request: RiderRequest, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Rider).filter(Rider.id == rider_id))
+    rider = result.scalars().first()
 
     if not rider:
-        db.close()
         raise HTTPException(status_code=404, detail="Rider not found")
 
     rider.name = request.name
@@ -127,24 +124,21 @@ def update_rider(rider_id: int, request: RiderRequest):
     rider.phone = request.phone
     rider.city = request.city
 
-    db.commit()
-    db.refresh(rider)
-    db.close()
+    await db.commit()
+    await db.refresh(rider)
 
     return rider
 
 
 @app.delete("/v1/riders/{rider_id}")
-def delete_rider(rider_id: int):
-    db = SessionLocal()
-    rider = db.query(Rider).filter(Rider.id == rider_id).first()
+async def delete_rider(rider_id: int, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Rider).filter(Rider.id == rider_id))
+    rider = result.scalars().first()
 
     if not rider:
-        db.close()
         raise HTTPException(status_code=404, detail="Rider not found")
 
-    db.delete(rider)
-    db.commit()
-    db.close()
+    await db.delete(rider)
+    await db.commit()
 
     return {"message": "Rider deleted successfully"}
