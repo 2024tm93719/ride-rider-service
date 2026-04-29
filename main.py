@@ -5,6 +5,9 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 import pandas as pd
 import os
 
+from fastapi.responses import Response
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+
 app = FastAPI(title="Rider Service")
 
 DATABASE_URL = "sqlite:///./rider_service.db"
@@ -59,6 +62,11 @@ def seed_data():
 
 
 seed_data()
+
+
+@app.get("/metrics")
+def metrics():
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/health")
