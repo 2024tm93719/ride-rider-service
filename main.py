@@ -38,7 +38,7 @@ def seed_data():
     db = SessionLocal()
 
     if db.query(Rider).count() == 0:
-        csv_path = "../data/ride_riders.csv"
+        csv_path = os.getenv("RIDERS_CSV_PATH", "../data/ride_riders.csv")
 
         if os.path.exists(csv_path):
             df = pd.read_csv(csv_path)
