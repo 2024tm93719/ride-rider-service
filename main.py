@@ -35,6 +35,17 @@ class RiderRequest(BaseModel):
     city: str
 
 
+class RiderResponse(BaseModel):
+    id: int
+    name: str
+    email: str
+    phone: str
+    city: str
+
+    class Config:
+        from_attributes = True
+
+
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -43,6 +54,15 @@ async def init_db():
 async def get_db():
     async with SessionLocal() as session:
         yield session
+
+
+@app.middleware("http")
+async def add_correlation_id(request: Request, call_next):
+    import uuid
+    correlation_id = request.headers.get("X-Correlation-ID", str(uuid.uuid4()))
+    response = await call_next(request)
+    response.headers["X-Correlation-ID"] = correlation_id
+    return response
 
 
 @app.on_event("startup")
@@ -78,13 +98,13 @@ def health():
     return {"service": "rider-service", "status": "UP"}
 
 
-@app.get("/v1/riders")
+@app.get("/v1/riders", response_model=list[RiderResponse])
 async def get_riders(db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(Rider))
     return result.scalars().all()
 
 
-@app.get("/v1/riders/{rider_id}")
+@app.get("/v1/riders/{rider_id}", response_model=RiderResponse)
 async def get_rider(rider_id: int, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(Rider).filter(Rider.id == rider_id))
     rider = result.scalars().first()
@@ -95,7 +115,7 @@ async def get_rider(rider_id: int, db: AsyncSession = Depends(get_db)):
     return rider
 
 
-@app.post("/v1/riders")
+@app.post("/v1/riders", response_model=RiderResponse)
 async def create_rider(request: RiderRequest, db: AsyncSession = Depends(get_db)):
     rider = Rider(
         name=request.name,
@@ -111,7 +131,7 @@ async def create_rider(request: RiderRequest, db: AsyncSession = Depends(get_db)
     return rider
 
 
-@app.put("/v1/riders/{rider_id}")
+@app.put("/v1/riders/{rider_id}", response_model=RiderResponse)
 async def update_rider(rider_id: int, request: RiderRequest, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(Rider).filter(Rider.id == rider_id))
     rider = result.scalars().first()
